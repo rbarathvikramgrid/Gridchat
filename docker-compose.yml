@@ -1,0 +1,125 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GridChat — Docker Compose (Development + CI)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY DOCKER COMPOSE?
+#   Running locally without Compose:
+#     Terminal 1: postgres running
+#     Terminal 2: uvicorn running
+#     Terminal 3: npm dev running
+#     Manual config of env vars, ports, networks...
+#
+#   With Compose:
+#     `docker compose up` → everything starts in the right order, right config.
+#     `docker compose down` → everything stops and cleans up.
+#     Reproducible: everyone on the team gets the EXACT same environment.
+#     CI gets the same environment as production.
+#
+# NETWORKING:
+#   All services are on the `gridchat` network. Services talk to each other
+#   by NAME (not localhost). api connects to DB as: postgres:5432 (not localhost:5432).
+#   This is Docker's internal DNS — service names resolve to container IPs.
+#
+# VOLUMES:
+#   postgres_data: persists DB data between `docker compose down` (without --volumes).
+#   Without this volume, all data is lost every time postgres restarts.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine           # alpine = smaller image (~240MB vs 400MB)
+    container_name: gridchat_postgres
+    environment:
+      POSTGRES_USER: gridchat
+      POSTGRES_PASSWORD: gridchat_pass
+      POSTGRES_DB: gridchat_db
+    ports:
+      - "5432:5432"                     # expose to host for debugging with pgAdmin/psql
+    volumes:
+      - postgres_data:/var/lib/postgresql/data   # persist data between restarts
+    healthcheck:
+      # pg_isready: Postgres's own health probe command
+      # Compose won't start dependent services until this passes
+      test: ["CMD-SHELL", "pg_isready -U gridchat -d gridchat_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - gridchat
+
+  # ── FastAPI Backend ─────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime                   # use the `runtime` stage, not `builder`
+    container_name: gridchat_api
+    environment:
+      # Override settings from .env — Docker injects these into the container
+      DATABASE_URL: postgresql+asyncpg://gridchat:gridchat_pass@postgres:5432/gridchat_db
+      SECRET_KEY: dev-secret-key-change-in-production
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "30"
+      DEBUG: "true"
+      ALLOWED_ORIGINS: "http://localhost:5173,http://localhost:3000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy      # wait for postgres health check to pass
+    volumes:
+      # Mount source code for hot-reload in development
+      # REMOVE in production (bake code into image)
+      - ./app:/app/app
+    command: >
+      sh -c "
+        echo 'Running Alembic migrations...' &&
+        alembic upgrade head &&
+        echo 'Starting Uvicorn...' &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      "
+    # --reload: Uvicorn watches for file changes and restarts (dev only)
+    # In production: remove --reload and the volume mount
+    networks:
+      - gridchat
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── React Frontend (Vite Dev Server) ────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.frontend
+    container_name: gridchat_frontend
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+    environment:
+      VITE_API_URL: http://localhost:8000
+      VITE_WS_URL: ws://localhost:8000
+    volumes:
+      - ./frontend/src:/app/src         # hot-reload for React
+    networks:
+      - gridchat
+
+# ── Named Volumes ─────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    # Managed by Docker. Persists across `docker compose down`.
+    # To RESET: `docker compose down --volumes`
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  gridchat:
+    driver: bridge
+    # bridge network: isolated virtual network. Containers can reach each other
+    # by name. The outside world can reach them via published ports only.

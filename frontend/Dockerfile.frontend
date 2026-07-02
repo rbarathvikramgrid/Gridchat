@@ -1,0 +1,17 @@
+# ── Frontend Dockerfile (Development) ─────────────────────────────────────────
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Copy package files first (layer caching — npm install only runs if package.json changes)
+COPY package*.json ./
+
+RUN npm install
+
+# Copy source
+COPY . .
+
+EXPOSE 5173
+
+# Vite dev server — 0.0.0.0 so it's reachable from outside the container
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]

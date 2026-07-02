@@ -1,0 +1,10 @@
+.env
+.env.example
+venv
+interview_questions.md
+CHANGELOG.md
+PROJECT_DOCS.md
+.github/workflows
+STRIPPED_COMMENTS.md
+CONCEPTS.md
+.DS_Store
